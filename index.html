@@ -10,7 +10,6 @@
 <meta name="apple-mobile-web-app-capable" content="yes"/>
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
 <meta name="apple-mobile-web-app-title" content="MBE"/>
-
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 html,body,#mbe{height:100%;overflow:hidden}
@@ -22,7 +21,14 @@ input,select,textarea,button{font-family:inherit}
 </head>
 <body>
 <div id="mbe" style="height:100vh;overflow:hidden"></div>
+<!-- Firebase SDK -->
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
 <script>
+(function(){
+
+(function(){
+
 (function(){
 
 (function(){
@@ -72,6 +78,50 @@ var store={
  set:function(k,v){try{localStorage.setItem(k,v);}catch(e){}}
 };
 
+// ── FIREBASE SDK ──────────────────────────────────────────────────────────
+var _fbReady=false;
+var _fbDB=null;
+var _fbRef=null;
+
+function fbRef(path){return _fbDB?_fbDB.ref(path):null;}
+
+function initFirebase(){
+ if(_fbReady)return;
+ try{
+  firebase.initializeApp({
+   apiKey:"AIzaSyBULg3eUVA6JzKQBO2kq4ZbGmpvktEjWCc",
+   authDomain:"mathbridgeenglish.firebaseapp.com",
+   databaseURL:"https://mathbridgeenglish-default-rtdb.asia-southeast1.firebasedatabase.app",
+   projectId:"mathbridgeenglish",
+   storageBucket:"mathbridgeenglish.firebasestorage.app",
+   messagingSenderId:"192476993615",
+   appId:"1:192476993615:web:32ac1dfa1d858f8cc0b23a"
+  });
+  _fbDB=firebase.database();
+  _fbReady=true;
+  console.log("[MBE] Firebase connected");
+ }catch(e){
+  console.warn("[MBE] Firebase init failed:",e.message);
+ }
+}
+
+// Firebase write helper — fire and forget, never blocks UI
+function fbSet(path,data){
+ if(!_fbReady||!_fbDB)return;
+ try{_fbDB.ref(path).set(data);}catch(e){}
+}
+function fbUpdate(path,data){
+ if(!_fbReady||!_fbDB)return;
+ try{_fbDB.ref(path).update(data);}catch(e){}
+}
+function fbGet(path,cb){
+ if(!_fbReady||!_fbDB)return cb(null);
+ try{_fbDB.ref(path).once("value",function(snap){cb(snap.val());},function(){cb(null);});}
+ catch(e){cb(null);}
+}
+// ─────────────────────────────────────────────────────────────────────────
+
+
 // ── STATE ──────────────────────────────────────────────────────────────
 // [A] Default users - passwords stored as SHA-256 hashes
 // Admin@2026 → hashed | Gv@2026 → hashed (set on first run)
@@ -90,25 +140,65 @@ function today(){var d=new Date();return d.getFullYear()+"-"+(d.getMonth()+1)+"-
 function emptyStats(){return{xp:0,streak:1,lastDay:today(),vocabKnown:{},ansCorrect:0,ansTotal:0,quizDone:{},testBest:null,testHistory:[],daily:{}};}
 function sk(u){return"mbe_st_v13_"+u.id;}
 function loadAll(){
+ initFirebase();
+ // Load from localStorage first (instant)
  var raw=store.get("mbe_usr_v13");
  if(raw){try{S.users=JSON.parse(raw);}catch(e){S.users=[];}}
- if(!S.users.length){
-  // First run: create default users with hashed passwords
-  var defaults=[
-   {id:1,name:"Admin MBE",email:"admin@mbe.vn",pw:"Admin@2026",lop:0,role:"admin",level:"",avatar:"AD"},
-   {id:2,name:"Giáo viên MBE",email:"gv@mbe.vn",pw:"Gv@2026",lop:0,role:"teacher",level:"",avatar:"GV"}
-  ];
-  var pending=defaults.length;
-  defaults.forEach(function(d){
-   hashPw(d.pw).then(function(h){
-    S.users.push({id:d.id,name:d.name,email:d.email,pwh:h,lop:d.lop,role:d.role,level:d.level,avatar:d.avatar});
-    if(--pending===0)saveUsers();
+ // Then sync from Firebase (authoritative)
+ fbGet("users",function(data){
+  if(data){
+   var arr=Object.values(data);
+   if(arr.length){
+    S.users=arr;
+    store.set("mbe_usr_v13",JSON.stringify(arr));
+    // If session is active, refresh S.user from updated list
+    if(S.user){
+     var fresh=arr.filter(function(u){return u.id===S.user.id;})[0];
+     if(fresh)S.user=fresh;
+    }
+   }
+  }
+  // If still no users, create defaults
+  if(!S.users.length){
+   var defaults=[
+    {id:1,name:"Admin MBE",email:"admin@mbe.vn",pw:"Admin@2026",lop:0,role:"admin",level:"",avatar:"AD"},
+    {id:2,name:"Giáo viên MBE",email:"gv@mbe.vn",pw:"Gv@2026",lop:0,role:"teacher",level:"",avatar:"GV"}
+   ];
+   var pending=defaults.length;
+   defaults.forEach(function(d){
+    hashPw(d.pw).then(function(h){
+     var nu={id:d.id,name:d.name,email:d.email,pwh:h,lop:d.lop,role:d.role,level:d.level,avatar:d.avatar};
+     S.users.push(nu);
+     if(--pending===0)saveUsers();
+    });
    });
-  });
+  }
+ });
+}
+function saveUsers(){
+ store.set("mbe_usr_v13",JSON.stringify(S.users));
+ // Sync to Firebase
+ if(_fbReady){
+  var obj={};
+  S.users.forEach(function(u){obj[u.id]=u;});
+  fbSet("users",obj);
  }
 }
-function saveUsers(){store.set("mbe_usr_v13",JSON.stringify(S.users));}
+
+// ── Session restore ──────────────────────────────────────────────
+function restoreSession(){
+ var sid=store.get("mbe_session");
+ if(!sid)return false;
+ // Wait for users to be loaded (may be async on first run)
+ var u=S.users.filter(function(u){return String(u.id)===sid;})[0];
+ if(!u)return false;
+ S.user=u;
+ loadStats(u);
+ S.page="home";
+ return true;
+}
 function loadStats(u){
+ // Load from localStorage immediately (fast)
  try{var s=store.get(sk(u));if(s){S.stats=JSON.parse(s);if(!S.stats.testHistory)S.stats.testHistory=[];}else S.stats=emptyStats();}
  catch(e){S.stats=emptyStats();}
  var t=today();
@@ -117,12 +207,30 @@ function loadStats(u){
   S.stats.streak=diff<=1.5?(S.stats.streak||0)+1:1;
   S.stats.lastDay=t;saveStats();
  }
+ // Sync from Firebase in background
+ fbGet("stats/"+u.id,function(fbData){
+  if(fbData&&typeof fbData==="object"){
+   var localXP=S.stats.xp||0;
+   var fbXP=fbData.xp||0;
+   if(fbXP>localXP){
+    S.stats=fbData;
+    if(!S.stats.testHistory)S.stats.testHistory=[];
+    store.set(sk(u),JSON.stringify(S.stats));
+   }
+  }
+ });
  // [H] Show onboarding for new users
  if(!S.stats.onboarded){
   setTimeout(function(){showOnboarding();},800);
  }
 }
-function saveStats(){store.set(sk(S.user),JSON.stringify(S.stats));}
+function saveStats(){
+ store.set(sk(S.user),JSON.stringify(S.stats));
+ // Sync stats to Firebase (non-blocking)
+ if(_fbReady&&S.user){
+  fbSet("stats/"+S.user.id,S.stats);
+ }
+}
 function addXP(n){var t=today();S.stats.xp+=n;if(!S.stats.daily[t])S.stats.daily[t]={xp:0,correct:0,total:0};S.stats.daily[t].xp+=n;saveStats();setTimeout(function(){var nb=checkNewBadges(S.stats);if(nb.length)badgePopup(nb);},300);}
 function recAns(ok){S.stats.ansTotal++;if(ok){S.stats.ansCorrect++;addXP(5);}var t=today();if(!S.stats.daily[t])S.stats.daily[t]={xp:0,correct:0,total:0};S.stats.daily[t].total++;if(ok)S.stats.daily[t].correct++;saveStats();}
 function knowWord(lid,wi){var k=lid+"_"+wi;if(!S.stats.vocabKnown[k]){S.stats.vocabKnown[k]=1;addXP(2);}}
@@ -282,7 +390,7 @@ function authHTML(){
   '<div style="width:60px;height:60px;border-radius:50%;background:#fbbf24;display:flex;align-items:center;justify-content:center;font-size:32px;margin:0 auto 10px">🦉</div>'+
   '<div style="font-size:20px;font-weight:500;color:#fff">Math Bridge English</div>'+
   '<div style="font-size:11px;color:rgba(255,255,255,.6)">Learn Math · Master English · Grade 6–9</div>'+
-  '<div style="font-size:10px;color:rgba(255,255,255,.4);margin-top:4px">'+VER+' · Powered by Claude AI</div></div>'+
+  '<div style="font-size:10px;color:rgba(255,255,255,.4);margin-top:4px">'+VER+' · Powered by Luong Dang Bao Ngoc & Pham Dan</div></div>'+
   '<div style="background:#fff;border-radius:16px;padding:24px;box-shadow:0 20px 60px rgba(0,0,0,.3)">'+
   '<div style="display:flex;background:#f1f5f9;border-radius:10px;padding:3px;margin-bottom:18px">'+tabs+'</div>'+
   err+body+'</div></div></div>';
@@ -296,7 +404,7 @@ function bindAuth(){
   lg.textContent="Đang xác thực...";lg.disabled=true;
   hashPw(pw).then(function(h){
    var u=S.users.filter(function(u){return u.email.toLowerCase()===em&&u.pwh===h;})[0];
-   if(u){S.user=u;loadStats(u);S.page="home";render();}
+   if(u){S.user=u;store.set("mbe_session",String(u.id));loadStats(u);S.page="home";render();}
    else{AE="Email hoặc mật khẩu không đúng.";render();}
   });
  };lg.onclick=doL;el("ap").onkeydown=function(e){if(e.key==="Enter")doL();};}
@@ -312,7 +420,7 @@ function bindAuth(){
   var av=nm.split(" ").filter(Boolean).map(function(w){return w[0].toUpperCase();}).slice(-2).join("")||"HS";
   hashPw(pw).then(function(h){
    var nu={id:Date.now(),name:nm,email:em,pwh:h,lop:+lp,role:"student",level:"A1",avatar:av};
-   S.users.push(nu);saveUsers();S.user=nu;loadStats(nu);S.page="home";render();
+   S.users.push(nu);saveUsers();S.user=nu;store.set("mbe_session",String(nu.id));loadStats(nu);S.page="home";render();
   });
  };}
 }
@@ -370,7 +478,7 @@ function shell(){
 }
 function bindShell(){
  root.querySelectorAll("[data-nav]").forEach(function(b){b.onclick=function(){S.page=b.getAttribute("data-nav");S.nav={};render();};});
- el("btn-out").onclick=function(){S.user=null;S.stats=null;S.page="home";S.nav={};render();};
+ el("btn-out").onclick=function(){S.user=null;S.stats=null;S.page="home";S.nav={};store.set("mbe_session","");render();};
  el("btn-col").onclick=function(){S.collapsed=!S.collapsed;render();};
 }
 
@@ -830,7 +938,34 @@ function pgAdmin(){
   return card('<div style="text-align:center;padding:30px;color:#dc2626">⛔ Không có quyền truy cập</div>');
  }
  var n=S.nav;
+ // Merge local + Firebase students
  var students=S.users.filter(function(u){return u.role==="student";});
+ // Also load fresh from Firebase if available
+ if(_fbReady&&!n._fbLoaded){
+  n._fbLoaded=true;
+  fbGet("users",function(data){
+   if(data){
+    var fbStudents=Object.values(data).filter(function(u){return u.role==="student";});
+    if(fbStudents.length>students.length||fbStudents.length>0){
+     // Merge: update S.users with Firebase data
+     var fbMap={};
+     Object.values(data).forEach(function(u){fbMap[u.id]=u;});
+     // Add any Firebase users not in local
+     Object.values(fbMap).forEach(function(fu){
+      var exists=S.users.some(function(u){return u.id===fu.id;});
+      if(!exists)S.users.push(fu);
+      else{
+       var idx=S.users.findIndex(function(u){return u.id===fu.id;});
+       if(idx>=0)S.users[idx]=fu;
+      }
+     });
+     store.set("mbe_usr_v13",JSON.stringify(S.users));
+    }
+   }
+   rerender();
+  });
+ }
+
  var tab=n.atab||0;
  var tabs=['👥 Học sinh','📊 Thống kê','⚙️ Cài đặt'].map(function(t,i){var on=tab===i;return'<button data-atab="'+i+'" style="flex:1;padding:7px;border-radius:7px;font-size:11px;cursor:pointer;border:none;background:'+(on?"#1d4ed8":"transparent")+';color:'+(on?"#fff":"#64748b")+';font-weight:'+(on?500:400)+'">'+t+'</button>';}).join("");
  var body="";
@@ -841,7 +976,14 @@ function pgAdmin(){
    :
    '<div style="display:flex;flex-direction:column;gap:6px">'+
    students.map(function(s){
-    var st=null;try{var raw=store.get("mbe_st_v13_"+s.id);if(raw)st=JSON.parse(raw);}catch(e){}
+    var st=null;
+    try{var raw=store.get("mbe_st_v13_"+s.id);if(raw)st=JSON.parse(raw);}catch(e){}
+    // Also check Firebase cache (loaded in background)
+    if(!st&&n["_st_"+s.id])st=n["_st_"+s.id];
+    if(!st&&_fbReady&&!n["_stLoading_"+s.id]){
+     n["_stLoading_"+s.id]=true;
+     fbGet("stats/"+s.id,function(d){if(d){n["_st_"+s.id]=d;store.set("mbe_st_v13_"+s.id,JSON.stringify(d));rerender();}});
+    }
     var sxp=st?st.xp:0,svc=st?Object.keys(st.vocabKnown||{}).length:0,sacc=st&&st.ansTotal>0?Math.round(st.ansCorrect/st.ansTotal*100):0;
     return'<div style="background:#f8fafc;border:.5px solid #e2e8f0;border-radius:10px;padding:10px 12px">'+
      '<div style="display:flex;align-items:center;gap:10px">'+
@@ -1177,7 +1319,17 @@ window._mbeInstall=function(){
 };
 
 // ── BOOT ───────────────────────────────────────────────────────────────
-loadAll();render();
+loadAll();
+// Try to restore previous session
+if(!restoreSession()){
+ render(); // No session → show login
+}else{
+ render(); // Session found → show home
+}
+})();
+
+})();
+
 })();
 
 })();
