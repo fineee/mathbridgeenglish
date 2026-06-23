@@ -137,7 +137,7 @@ function hashPw(pw){
  return Promise.resolve(btoa(unescape(encodeURIComponent(salted))));
 }
 function today(){var d=new Date();return d.getFullYear()+"-"+(d.getMonth()+1)+"-"+d.getDate();}
-function emptyStats(){return{xp:0,streak:1,lastDay:today(),vocabKnown:{},ansCorrect:0,ansTotal:0,quizDone:{},testBest:null,testHistory:[],daily:{}};}
+function emptyStats(){return{xp:0,totalXp:0,streak:1,lastDay:today(),vocabKnown:{},ansCorrect:0,ansTotal:0,quizDone:{},testBest:null,testHistory:[],daily:{},combo:0,maxCombo:0,hearts:5,maxHearts:5,lastHeartRegen:"",level:1,levelXp:0};}
 function sk(u){return"mbe_st_v13_"+u.id;}
 function loadAll(){
  initFirebase();
@@ -231,8 +231,8 @@ function saveStats(){
   fbSet("stats/"+S.user.id,S.stats);
  }
 }
-function addXP(n){var t=today();S.stats.xp+=n;if(!S.stats.daily[t])S.stats.daily[t]={xp:0,correct:0,total:0};S.stats.daily[t].xp+=n;saveStats();setTimeout(function(){var nb=checkNewBadges(S.stats);if(nb.length)badgePopup(nb);},300);}
-function recAns(ok){S.stats.ansTotal++;if(ok){S.stats.ansCorrect++;addXP(5);}var t=today();if(!S.stats.daily[t])S.stats.daily[t]={xp:0,correct:0,total:0};S.stats.daily[t].total++;if(ok)S.stats.daily[t].correct++;saveStats();}
+function addXP(amount,label,color){if(!amount||amount<=0)return;var t=today();if(!S.stats.daily[t])S.stats.daily[t]={xp:0,correct:0,total:0};var prev=S.stats.daily[t].xp||0;S.stats.xp+=amount;S.stats.totalXp=(S.stats.totalXp||0)+amount;S.stats.daily[t].xp+=amount;updateLevel();saveStats();showXpPopup(amount,label,color);if(prev<DAILY_GOAL&&S.stats.daily[t].xp>=DAILY_GOAL){setTimeout(function(){showXpPopup(10,"🎯 Mục tiêu hôm nay!","#16a34a");S.stats.xp+=10;S.stats.totalXp+=10;S.stats.daily[t].xp+=10;saveStats();},1100);}setTimeout(function(){var nb=checkNewBadges(S.stats);if(nb.length)badgePopup(nb);},400);}
+function recAns(ok){S.stats.ansTotal++;var t=today();if(!S.stats.daily[t])S.stats.daily[t]={xp:0,correct:0,total:0};S.stats.daily[t].total++;if(ok){S.stats.ansCorrect++;S.stats.daily[t].correct++;S.stats.combo=(S.stats.combo||0)+1;if(S.stats.combo>(S.stats.maxCombo||0))S.stats.maxCombo=S.stats.combo;var mult=Math.min(S.stats.combo,4);var earned=5*mult;var lbl=S.stats.combo>=4?"🔥 MAX x4!":S.stats.combo>=3?"🔥 x3!":S.stats.combo>=2?"🔥 x2!":"OK!";var clr=S.stats.combo>=4?"#7c3aed":S.stats.combo>=3?"#ea580c":S.stats.combo>=2?"#d97706":"#16a34a";addXP(earned,lbl,clr);if(S.stats.combo>=2)setTimeout(function(){showComboPopup(S.stats.combo);},150);}else{S.stats.combo=0;S.stats.hearts=Math.max((S.stats.hearts||5)-1,0);showHeartLost();saveStats();}}
 function knowWord(lid,wi){var k=lid+"_"+wi;if(!S.stats.vocabKnown[k]){S.stats.vocabKnown[k]=1;addXP(2);}}
 function vc(){return Object.keys(S.stats.vocabKnown||{}).length;}
 function acc(){return S.stats.ansTotal>0?Math.round(S.stats.ansCorrect/S.stats.ansTotal*100):0;}
@@ -257,7 +257,11 @@ var BADGES=[
  {id:"xp500",       ic:"💎", name:"Cấp độ cao",      desc:"Kiếm được 500 XP",            check:function(st){return (st.xp||0)>=500;}},
  {id:"test_pass",   ic:"🎓", name:"Vượt qua kiểm tra",desc:"Điểm kiểm tra ≥ 70%",       check:function(st){return st.testBest&&st.testBest.pct>=70;}},
  {id:"test_ace",    ic:"🥇", name:"Xuất sắc",         desc:"Điểm kiểm tra ≥ 90%",       check:function(st){return st.testBest&&st.testBest.pct>=90;}},
- {id:"ai_user",     ic:"🤖", name:"Bạn của Owl",      desc:"Dùng AI Gia sư lần đầu",    check:function(st){return !!st.tutorUsed;}},
+ {id:"ai_user",ic:"🤖",name:"Bạn của Owl",desc:"Dùng AI Gia sư lần đầu",check:function(st){return !!st.tutorUsed;}},
+ {id:"combo5",ic:"🔥",name:"Combo x5",desc:"Trả lời đúng 5 lần liên tiếp",check:function(st){return (st.maxCombo||0)>=5;}},
+ {id:"daily_goal",ic:"🎯",name:"Đạt mục tiêu",desc:"Kiếm 50 XP trong 1 ngày",check:function(st){var t=today();return !!(st.daily&&st.daily[t]&&(st.daily[t].xp||0)>=50);}},
+ {id:"level5",ic:"💫",name:"Cấp độ 5",desc:"Đạt Level 5",check:function(st){return (st.level||1)>=5;}},
+ {id:"heartless",ic:"💔",name:"Kiên cường",desc:"Học khi còn 0 tim",check:function(st){return st.hearts===0&&st.ansTotal>0;}},
 ];
 
 function getEarnedBadges(st){
@@ -527,13 +531,21 @@ function aiSuggestCard(st,vct,ac,isEmpty){
   '<span style="font-size:14px;color:'+tip.c+'">→</span></div>';
 }
 
+
+var DAILY_GOAL=50;
+var LEVEL_XP=[0,100,250,450,700,1000,1400,1900,2500,3200,4000];
+function showXpPopup(amount,label,color){if(!amount)return;var popup=document.createElement("div");popup.style.cssText="position:fixed;top:45%;left:50%;transform:translate(-50%,-50%);z-index:9995;background:"+(color||"#fbbf24")+";color:#fff;border-radius:14px;padding:12px 22px;font-size:18px;font-weight:700;pointer-events:none;animation:xpPop .9s ease forwards;box-shadow:0 4px 20px rgba(0,0,0,.3)";popup.innerHTML="<div>+"+amount+" XP</div>"+(label?"<div style='font-size:11px;opacity:.9;margin-top:2px'>"+label+"</div>":"");var ast=document.createElement("style");ast.textContent="@keyframes xpPop{0%{opacity:0;transform:translate(-50%,-65%) scale(.4)}35%{opacity:1;transform:translate(-50%,-50%) scale(1.15)}100%{opacity:0;transform:translate(-50%,-80%) scale(.9)}}";document.head.appendChild(ast);document.body.appendChild(popup);setTimeout(function(){if(popup.parentNode)popup.remove();},1000);}
+function showComboPopup(combo){if(combo<2)return;var msg=combo>=4?"COMBO x"+combo+"! ⚡":"Combo x"+combo+"! 🔥";var popup=document.createElement("div");popup.style.cssText="position:fixed;top:30%;left:50%;transform:translate(-50%,-50%);z-index:9994;background:linear-gradient(135deg,#f97316,#dc2626);color:#fff;border-radius:12px;padding:10px 20px;font-size:14px;font-weight:700;pointer-events:none;box-shadow:0 4px 20px rgba(220,38,38,.5)";popup.textContent=msg;document.body.appendChild(popup);setTimeout(function(){if(popup.parentNode)popup.remove();},800);}
+function showHeartLost(){var remaining=S.stats.hearts||0;var popup=document.createElement("div");popup.style.cssText="position:fixed;top:38%;left:50%;transform:translate(-50%,-50%);z-index:9995;background:#dc2626;color:#fff;border-radius:12px;padding:10px 20px;font-size:13px;font-weight:600;pointer-events:none";popup.innerHTML="❤ -1 tim"+(remaining>0?" (còn "+remaining+")":" — Hết tim!");document.body.appendChild(popup);setTimeout(function(){if(popup.parentNode)popup.remove();},900);}
+function updateLevel(){var totalXp=S.stats.totalXp||S.stats.xp||0;var lv=1;for(var i=1;i<LEVEL_XP.length;i++){if(totalXp>=LEVEL_XP[i])lv=i+1;else break;}S.stats.level=lv;S.stats.levelXp=totalXp-(LEVEL_XP[lv-1]||0);}
+function regenHearts(){var t=today();if((S.stats.lastHeartRegen||"")!==t){S.stats.hearts=S.stats.maxHearts||5;S.stats.lastHeartRegen=t;S.stats.combo=0;saveStats();}}
 function pgHome(){
  var u=S.user,st=S.stats,t=today();
  var todayXP=(st.daily[t]||{}).xp||0,vct=vc(),ac=acc();
  var vP=Math.round(vct/TOTAL_VOCAB*100);
  var qP=Math.round(Object.keys(st.quizDone||{}).length/Object.keys(G6).length*100);
  var empty=vct===0&&st.ansTotal===0;
- var stats=[{ic:"⭐",v:todayXP,u:" XP",l:"Hôm nay",c:"#d97706",bg:"#fffbeb"},{ic:"📖",v:vct,u:" từ",l:"Đã thuộc",c:"#1d4ed8",bg:"#eff6ff"},{ic:"✅",v:ac,u:"%",l:"Tỷ lệ đúng",c:"#16a34a",bg:"#f0fdf4"},{ic:"🔥",v:st.streak,u:" ngày",l:"Streak",c:"#ea580c",bg:"#fff7ed"}];
+ regenHearts();var _hS="";for(var _hi=0;_hi<Math.min(S.stats.hearts||5,5);_hi++)_hS+="❤"; var stats=[{ic:"⭐",v:todayXP,u:"/"+DAILY_GOAL+"XP",l:"Mục tiêu hôm nay",c:"#d97706",bg:"#fffbeb"},{ic:"❤",v:_hS||"0",u:"",l:"Tim còn lại",c:"#dc2626",bg:"#fff1f1"},{ic:"🔥",v:st.streak,u:" ngày",l:"Streak",c:"#ea580c",bg:"#fff7ed"},{ic:"🏆",v:"Lv "+(st.level||1),u:"",l:"Cấp độ",c:"#7c3aed",bg:"#faf5ff"}];
  var mods=[{id:"vocab",ic:"📖",l:"Từ vựng",e:"Vocabulary",d:vP,c:"#3b82f6"},{id:"lessons",ic:"📚",l:"Bài học",e:"Lessons",d:qP,c:"#16a34a"},{id:"solver",ic:"🧮",l:"Giải toán",e:"AI Solver",d:null,c:"#d97706"},{id:"tutor",ic:"🤖",l:"AI Gia sư",e:"AI Tutor",d:null,c:"#7c3aed"},{id:"practice",ic:"✏️",l:"Luyện tập",e:"Practice",d:st.ansTotal>0?ac:0,c:"#ea580c"},{id:"test",ic:"📋",l:"Kiểm tra",e:"Tests",d:st.testBest?st.testBest.pct:0,c:"#0d9488"}];
  return'<div style="display:flex;flex-direction:column;gap:12px">'+
   '<div style="background:linear-gradient(135deg,#1d4ed8,#1a3a5c);border-radius:14px;padding:18px 20px;display:flex;align-items:center;justify-content:space-between">'+
@@ -543,7 +555,7 @@ function pgHome(){
   '<div style="font-size:52px">🦉</div></div>'+
   '<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px">'+stats.map(function(s){return'<div style="background:'+s.bg+';border-radius:10px;padding:10px 6px;text-align:center"><div style="font-size:18px;margin-bottom:2px">'+s.ic+'</div><div style="font-size:15px;font-weight:500;color:'+s.c+'">'+s.v+'<span style="font-size:9px">'+s.u+'</span></div><div style="font-size:9px;color:'+s.c+';margin-top:1px">'+s.l+'</div></div>';}).join("")+'</div>'+
   aiSuggestCard(st,vct,ac,empty)+
-  '<div style="font-size:12px;font-weight:500;color:#1e293b">Modules</div>'+
+  '<div style="background:#fff;border:.5px solid #e2e8f0;border-radius:12px;padding:12px 14px">'+'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">'+'<span style="font-size:11px;font-weight:500;color:#1e293b">🎯 Mục tiêu hôm nay</span>'+'<span style="font-size:11px;color:'+(todayXP>=DAILY_GOAL?"#16a34a":"#d97706")+';font-weight:500">'+todayXP+'/'+DAILY_GOAL+' XP'+(todayXP>=DAILY_GOAL?' ✅':'')+'</span>'+'</div>'+pb(Math.min(Math.round(todayXP/DAILY_GOAL*100),100),todayXP>=DAILY_GOAL?'#16a34a':'#fbbf24',10)+(todayXP>=DAILY_GOAL?'<div style="font-size:10px;color:#16a34a;margin-top:5px">🎉 Xong! Học thêm để tăng cấp nhé!</div>':'<div style="font-size:10px;color:#64748b;margin-top:5px">Còn '+(DAILY_GOAL-todayXP)+' XP nữa</div>')+'</div>'+ '<div style="font-size:12px;font-weight:500;color:#1e293b">Modules</div>'+
   '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">'+mods.map(function(m){return'<div data-nav="'+m.id+'" style="background:#fff;border:.5px solid #e2e8f0;border-radius:10px;padding:12px 10px;cursor:pointer"><div style="font-size:20px;margin-bottom:4px">'+m.ic+'</div><div style="font-size:11px;font-weight:500;color:#1e293b;margin-bottom:1px">'+m.l+'</div><div style="font-size:9px;color:#64748b;margin-bottom:5px">'+m.e+'</div>'+(m.d!==null?pb(m.d,m.c,3)+'<div style="font-size:9px;color:'+m.c+';margin-top:2px">'+m.d+'%</div>':'<div style="font-size:9px;color:'+m.c+'">Ready</div>')+'</div>';}).join("")+'</div></div>';
 }
 
@@ -631,7 +643,7 @@ function quizInner(l,lid){
  if(n.qi===undefined){n.qi=0;n.ans=null;n.picked=null;n.sc=0;n.qdone=false;}
  var pr=l.practice;
  if(n.qdone){
-  if(!S.stats.quizDone[lid]){S.stats.quizDone[lid]=1;saveStats();}
+  if(!S.stats.quizDone[lid]){S.stats.quizDone[lid]=1;saveStats();addXP(30,'🎉 Lần đầu hoàn thành!','#7c3aed');}else if(n.sc===pr.length){addXP(20,'⭐ Hoàn hảo!','#16a34a');}
   var pct=Math.round(n.sc/pr.length*100);
   return'<div style="text-align:center;padding:20px"><div style="font-size:36px;margin-bottom:8px">'+(n.sc>=Math.ceil(pr.length*.75)?"🏆":"📚")+'</div>'+
    '<div style="font-size:16px;font-weight:500;margin-bottom:4px">'+n.sc+'/'+pr.length+'</div>'+pb(pct,n.sc>=Math.ceil(pr.length*.75)?"#16a34a":"#d97706",8)+
@@ -829,7 +841,7 @@ function finTest(){
  S.stats.testHistory.unshift({date:today(),ch:n.tch||1,pct:pct,correct:c,total:n.tqs.length});
  if(S.stats.testHistory.length>20)S.stats.testHistory=S.stats.testHistory.slice(0,20);
  if(!S.stats.testBest||pct>S.stats.testBest.pct){S.stats.testBest={correct:c,total:n.tqs.length,pct:pct};saveStats();}
- addXP(c*10);n.sc2="res";rerender();
+ var _bXp=c*10;var _tXp=Math.round((n.tl||0)/60*5);var _pXp=c===n.tqs.length?50:0;var _sXp=Math.min(((S.stats.streak||1)-1),7)*3;var _tot=_bXp+_tXp+_pXp+_sXp;n.tres.xpBreakdown={base:_bXp,time:_tXp,perfect:_pXp,streak:_sXp,total:_tot};addXP(_tot,_pXp?"🏆 Hoàn hảo!":"Xong!",_pXp?"#7c3aed":"#1d4ed8");n.sc2="res";rerender();
 }
 
 // ── PROGRESS (REAL DATA) ──────────────────────────────────────────────
